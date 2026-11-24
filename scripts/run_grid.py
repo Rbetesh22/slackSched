@@ -1,0 +1,66 @@
+"""Extra grids for the talk-prep audit, reusing the repo's sweep.work runner.
+usage: python run_grid.py <grid> <out.jsonl> [workers]
+grids:
+  repro  - rerun 4 runs from results/main.jsonl to confirm the code reproduces them
+  steady - long runs under/near capacity (steady state), 4 strategies x 6 loads x 3 seeds
+"""
+import itertools, json, os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import sweep  # noqa: E402
+
+
+def grid(name):
+    G = []
+    if name == "repro":
+        for s, q in [("edf_triage", 9), ("fcfs", 7), ("class", 5), ("llf", 8)]:
+            G.append(dict(strategy=s, qps=q, n=3000, seed=1))
+    elif name == "steady":
+        for s, q, sd in itertools.product(["fcfs", "class", "edf", "edf_triage"],
+                                          [4.0, 4.5, 5.0, 5.5, 5.75, 6.0], range(1, 4)):
+            G.append(dict(strategy=s, qps=q, n=8000, seed=sd, variant="steady"))
+    elif name == "steady_ss":
+        for s, q, sd in itertools.product(["tiers", "llf"], [4.0, 4.5, 5.0, 5.5, 5.75, 6.0], range(1, 4)):
+            G.append(dict(strategy=s, qps=q, n=8000, seed=sd, variant="steady"))
+    elif name == "cap":   # capacity: finished requests per second when heavily overloaded
+        for sch, sd in itertools.product(["vllm", "sarathi"], range(1, 4)):
+            G.append(dict(strategy="fcfs", qps=14, n=5000, seed=sd, sched=sch, arrivals="poisson", variant="cap"))
+    elif name in ("w1_main", "w1_targets", "w1_pace"):
+        # final runs: true Poisson arrivals, live decode pace, load = share of each design's capacity
+        CAP = {"vllm": 6.39, "sarathi": 7.11}      # measured by the "cap" grid
+        base = dict(n=8000, arrivals="poisson", pace="live")
+        if name == "w1_main":    # both designs, all 7 policies, under and over capacity
+            for sch, s, f, sd in itertools.product(["vllm", "sarathi"],
+                    ["fcfs", "class", "sjf", "edf", "edf_triage", "tiers", "llf"],
+                    [0.6, 0.7, 0.8, 0.9, 0.95, 1.0, 1.2, 1.5], range(1, 4)):
+                G.append(dict(base, strategy=s, qps=round(f * CAP[sch], 3), load=f, sched=sch, seed=sd, variant="w1_main"))
+        elif name == "w1_targets":   # newer design only; change one target at a time
+            combos = [(0.25, 120), (1.0, 120), (2.0, 120), (0.5, 60), (0.5, 300), (0.5, 600)]
+            for (cs, bd), s, f, sd in itertools.product(combos, ["fcfs", "class", "edf", "edf_triage", "tiers"],
+                                                        [0.85, 1.0, 1.2, 1.5], range(1, 4)):
+                G.append(dict(base, strategy=s, qps=round(f * CAP["sarathi"], 3), load=f, sched="sarathi",
+                              chat_slo_s=cs, batch_ddl=bd, seed=sd, variant="w1_targets"))
+        else:   # fixed 15 ms pace vs live pace, for the policies that use batch time-left
+            for sch, s, f, sd in itertools.product(["vllm", "sarathi"], ["edf_triage", "tiers", "llf"],
+                                                   [0.9, 1.2, 1.5], range(1, 4)):
+                G.append(dict(base, pace="fixed", strategy=s, qps=round(f * CAP[sch], 3), load=f, sched=sch, seed=sd, variant="w1_pace"))
+    return G
+
+
+if __name__ == "__main__":
+    name, out = sys.argv[1], sys.argv[2]
+    w = int(sys.argv[3]) if len(sys.argv) > 3 else 2
+    G = grid(name)
+    done = set()
+    if os.path.exists(out):
+        for line in open(out):
+            d = json.loads(line)
+            if "error" not in d:
+                done.add(d.get("key"))
+    todo = [g for g in G if json.dumps(g, sort_keys=True) not in done]
+    print(f"{name}: {len(G)} runs, {len(todo)} to do", flush=True)
+    from multiprocessing.pool import ThreadPool as Pool
+    with Pool(w) as pool, open(out, "a") as f:
+        for i, r in enumerate(pool.imap_unordered(sweep.work, todo)):
+            f.write(json.dumps(r, default=float) + "\n")
+            f.flush()
+            print(i, r.get("strategy"), r.get("qps"), round(r.get("wall", 0) or 0, 1), r.get("error", ""), flush=True)

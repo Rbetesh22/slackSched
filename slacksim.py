@@ -67,7 +67,7 @@ def _build_config(num_blocks=None, out_dir="/tmp/vidur_out", sched="vllm"):
     ]
     if num_blocks:
         argv += ["--vllm_scheduler_config_num_blocks", str(num_blocks)]
-    if sched == "sarathi":  # chunked prefill (vLLM V1-like); strategies NOT hooked here, FCFS only
+    if sched == "sarathi":  # chunked prefill (vLLM V1-like); strategies hooked too since final-experiments
         argv[argv.index("vllm")] = "sarathi"
         argv += ["--sarathi_scheduler_config_chunk_size", "512",
                  "--sarathi_scheduler_config_batch_size_cap", "128"]
@@ -87,10 +87,23 @@ def _build_config(num_blocks=None, out_dir="/tmp/vidur_out", sched="vllm"):
 # used for time math, depends on mode).
 # Restarted (preempted) requests keep vLLM's behaviour of going first.
 # ----------------------------------------------------------------------------
+# Per-token decode pace used for batch "time left". "fixed" (default, midterm runs) uses
+# DECODE_S_PER_TOK; "live" re-measures it before every scheduling step from the requests
+# currently decoding (time since first token / tokens written so far, median).
+_PACE = [DECODE_S_PER_TOK]
+
+
 def _remaining(r):
     if r.cls == "chat":
         return r.prefill_s          # TTFT deadline only needs prefill
-    return r.prefill_s + r.est * DECODE_S_PER_TOK
+    return r.prefill_s + r.est * _PACE[0]
+
+
+def _live_pace(running, now, min_tokens=8):
+    xs = [(now - r._prefill_completed_at) / r.num_processed_decode_tokens
+          for r in running
+          if r.num_restarts == 0 and r.is_prefill_complete and r.num_processed_decode_tokens >= min_tokens]
+    return float(np.median(xs)) if xs else None
 
 
 def _slack(r, now):
@@ -134,21 +147,38 @@ def key_fn(strategy):
     raise ValueError(strategy)
 
 
-def _install_hook():
-    from vidur.scheduler.replica_scheduler.vllm_replica_scheduler import VLLMReplicaScheduler
-    if getattr(VLLMReplicaScheduler, "_slack_hooked", False):
+def _hook_scheduler(cls):
+    """Re-sort the waiting queue before every scheduling step. Works for both Vidur's
+    vLLM (v0, prefill-first) and Sarathi (chunked prefill) schedulers: both take new
+    requests from self._request_queue and keep running ones in self._preempted_requests."""
+    if getattr(cls, "_slack_hooked", False):
         return
-    orig = VLLMReplicaScheduler._get_next_batch
+    orig = cls._get_next_batch
 
     def patched(self):
         kf = getattr(self, "_slack_key", None)
-        if kf is not None and len(self._request_queue) > 1:
+        if kf is not None:
             now = self._slack_clock[0]
-            self._request_queue.sort(key=lambda r: ((r.num_restarts == 0),) + kf(r, now))
+            if getattr(self, "_slack_live_pace", False):
+                pace = _live_pace(self._preempted_requests, now)
+                if pace is not None:
+                    _PACE[0] = pace
+            if len(self._request_queue) > 1:
+                self._request_queue.sort(key=lambda r: ((r.num_restarts == 0),) + kf(r, now))
         return orig(self)
 
-    VLLMReplicaScheduler._get_next_batch = patched
-    VLLMReplicaScheduler._slack_hooked = True
+    cls._get_next_batch = patched
+    cls._slack_hooked = True
+
+
+def _install_hook():
+    from vidur.scheduler.replica_scheduler.vllm_replica_scheduler import VLLMReplicaScheduler
+    from vidur.scheduler.replica_scheduler.sarathi_replica_scheduler import SarathiReplicaScheduler
+    if getattr(_install_hook, "_done", False):
+        return
+    _install_hook._done = True
+    _hook_scheduler(VLLMReplicaScheduler)
+    _hook_scheduler(SarathiReplicaScheduler)
 
     # keep a clock the scheduler can read
     from vidur.events.replica_schedule_event import ReplicaScheduleEvent
@@ -188,7 +218,7 @@ def gen_workload(p, rng):
 
 def run_one(p):
     """p keys: strategy, qps, n, seed, sigma, mode(rank|point|upper), chat_frac,
-    batch_ddl, arrivals, num_blocks."""
+    batch_ddl, arrivals, num_blocks, sched(vllm|sarathi), pace(fixed|live), chat_slo_s."""
     t0 = _time.time()
     from vidur.config import SimulationConfig  # noqa
     from vidur.entities import Request, Batch
@@ -244,7 +274,7 @@ def run_one(p):
             elif mode.startswith("inflate"):   # pure pessimism control: guess x k, no extra information
                 r.est = r.pred * float(mode[7:])
             if r.cls == "chat":
-                r.slo = max(0.5, 5 * r.prefill_s)
+                r.slo = max(p.get("chat_slo_s", 0.5), 5 * r.prefill_s)
                 r.ddl = r.arrived_at + r.slo
             else:
                 r.slo = batch_ddl
@@ -258,6 +288,8 @@ def run_one(p):
     rs = sim._scheduler._replica_schedulers[0]
     rs._slack_key = key_fn(p["strategy"])
     rs._slack_clock = [0.0]
+    rs._slack_live_pace = p.get("pace", "fixed") == "live"
+    _PACE[0] = DECODE_S_PER_TOK
     sim.run()
     reqs = holder["reqs"]
     return summarize(reqs, p, _time.time() - t0)

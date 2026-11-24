@@ -79,7 +79,10 @@ def work(p):
     import subprocess
     vd = VIDUR_DIR
     try:
-        out = subprocess.run([sys.executable, os.path.join(HERE, "slacksim.py"), json.dumps(p)],
+        import hashlib
+        q = dict(p)  # own output folder per run, so parallel runs never write to the same place
+        q.setdefault("out_dir", "/tmp/vidur_out/" + hashlib.md5(json.dumps(p, sort_keys=True).encode()).hexdigest()[:12])
+        out = subprocess.run([sys.executable, os.path.join(HERE, "slacksim.py"), json.dumps(q)],
                              cwd=vd, capture_output=True, text=True, timeout=1800)
         line = [l for l in out.stdout.splitlines() if l.startswith("{")][-1]
         r = json.loads(line)
