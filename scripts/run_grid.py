@@ -43,6 +43,19 @@ def grid(name):
             for sch, s, f, sd in itertools.product(["vllm", "sarathi"], ["edf_triage", "tiers", "llf"],
                                                    [0.9, 1.2, 1.5], range(1, 4)):
                 G.append(dict(base, pace="fixed", strategy=s, qps=round(f * CAP[sch], 3), load=f, sched=sch, seed=sd, variant="w1_pace"))
+    elif name in ("w2_reject", "w2_memory"):
+        CAP = {"vllm": 6.39, "sarathi": 7.11}
+        base = dict(n=8000, arrivals="poisson", pace="live")
+        if name == "w2_reject":   # item 2: turn hopeless requests away (FCFS/class/EDF+triage come from w1_main)
+            for sch, s, f, sd in itertools.product(["vllm", "sarathi"], ["class_reject", "edf_reject"],
+                                                   [0.9, 1.0, 1.2, 1.5], range(1, 4)):
+                G.append(dict(base, strategy=s, qps=round(f * CAP[sch], 3), load=f, sched=sch, seed=sd, variant="w2_reject"))
+        else:   # item 4 (RQ3): small GPU memory so requests get kicked out; who to kick out
+            for sch, s, v, f, nb, sd in itertools.product(["vllm", "sarathi"], ["class", "edf_triage"],
+                                                          ["latest", "batch_first", "cheapest"],
+                                                          [0.7, 0.85, 1.0, 1.2], [2048, 4096], range(1, 4)):
+                G.append(dict(base, strategy=s, victim=v, num_blocks=nb, qps=round(f * CAP[sch], 3), load=f,
+                              sched=sch, seed=sd, variant="w2_memory"))
     return G
 
 

@@ -65,12 +65,12 @@ def _build_config(num_blocks=None, out_dir="/tmp/vidur_out", sched="vllm"):
         "--metrics_config_output_dir", out_dir,
         "--log_level", "warning",
     ]
-    if num_blocks:
-        argv += ["--vllm_scheduler_config_num_blocks", str(num_blocks)]
     if sched == "sarathi":  # chunked prefill (vLLM V1-like); strategies hooked too since final-experiments
         argv[argv.index("vllm")] = "sarathi"
         argv += ["--sarathi_scheduler_config_chunk_size", "512",
                  "--sarathi_scheduler_config_batch_size_cap", "128"]
+    if num_blocks:   # GPU memory for request notes; the flag is per scheduler type (was vllm-only before)
+        argv += [f"--{sched}_scheduler_config_num_blocks", str(num_blocks)]
     old = sys.argv
     sys.argv = argv
     try:
@@ -126,8 +126,10 @@ def key_fn(strategy):
         return lambda r, now: (r.pred, r.arrived_at)
     if strategy == "edf":
         return lambda r, now: (r.ddl,)
-    if strategy == "edf_triage":
+    if strategy in ("edf_triage", "edf_reject"):   # *_reject: same order, but hopeless requests are removed
         return lambda r, now: (_slack(r, now) < 0, r.ddl)
+    if strategy == "class_reject":   # vLLM priority mode (chat first) + turn away hopeless requests
+        return lambda r, now: (_slack(r, now) < 0, r.cls != "chat", r.arrived_at)
     if strategy == "llf":  # least slack, hopeless to back
         def k(r, now):
             s = _slack(r, now)
@@ -147,6 +149,37 @@ def key_fn(strategy):
     raise ValueError(strategy)
 
 
+class _VictimList(list):
+    """The scheduler's running list. Vidur picks the request to kick out (when memory runs
+    out) with .pop(-1); this subclass lets us choose by a rule instead, and counts kick-outs
+    and the work thrown away. Every other use of the list is untouched."""
+
+    def __init__(self, items, rule, stats):
+        super().__init__(items)
+        self._rule, self._stats = rule, stats
+
+    def _pick(self):
+        if self._rule == "latest":            # vLLM default: list is in arrival order, take the last
+            return len(self) - 1
+        idx = list(range(len(self)))
+        batch = [i for i in idx if self[i].cls == "batch"]
+        cand = batch or idx                     # batch jobs first, chat only if no batch is running
+        if self._rule == "batch_first":         # latest-arrived batch job
+            return max(cand, key=lambda i: self[i].arrived_at)
+        if self._rule == "cheapest":            # batch job with the least work done (least thrown away)
+            return min(cand, key=lambda i: (self[i].num_processed_tokens, -self[i].arrived_at))
+        raise ValueError(self._rule)
+
+    def pop(self, i=-1):
+        if i == -1 and len(self):
+            v = super().pop(self._pick())
+            self._stats["kickouts"] += 1
+            self._stats["wasted_tokens"] += v.num_processed_tokens
+            self._stats["kicked_chat"] += v.cls == "chat"
+            return v
+        return super().pop(i)
+
+
 def _hook_scheduler(cls):
     """Re-sort the waiting queue before every scheduling step. Works for both Vidur's
     vLLM (v0, prefill-first) and Sarathi (chunked prefill) schedulers: both take new
@@ -159,6 +192,16 @@ def _hook_scheduler(cls):
         kf = getattr(self, "_slack_key", None)
         if kf is not None:
             now = self._slack_clock[0]
+            if not isinstance(self._preempted_requests, _VictimList):  # Sarathi rebuilds the list each step
+                self._preempted_requests = _VictimList(self._preempted_requests, self._victim_rule, self._victim_stats)
+            if self._slack_reject and self._request_queue:
+                keep = []
+                for r in self._request_queue:
+                    if r.num_restarts == 0 and _slack(r, now) < 0:
+                        r._rejected_at = now      # turned away: never runs, counts as missed
+                    else:
+                        keep.append(r)
+                self._request_queue = keep
             if getattr(self, "_slack_live_pace", False):
                 pace = _live_pace(self._preempted_requests, now)
                 if pace is not None:
@@ -218,7 +261,8 @@ def gen_workload(p, rng):
 
 def run_one(p):
     """p keys: strategy, qps, n, seed, sigma, mode(rank|point|upper), chat_frac,
-    batch_ddl, arrivals, num_blocks, sched(vllm|sarathi), pace(fixed|live), chat_slo_s."""
+    batch_ddl, arrivals, num_blocks, sched(vllm|sarathi), pace(fixed|live), chat_slo_s,
+    victim(latest|batch_first|cheapest)."""
     t0 = _time.time()
     from vidur.config import SimulationConfig  # noqa
     from vidur.entities import Request, Batch
@@ -289,30 +333,42 @@ def run_one(p):
     rs._slack_key = key_fn(p["strategy"])
     rs._slack_clock = [0.0]
     rs._slack_live_pace = p.get("pace", "fixed") == "live"
+    rs._slack_reject = p["strategy"].endswith("_reject")
+    rs._victim_rule = p.get("victim", "latest")
+    rs._victim_stats = dict(kickouts=0, wasted_tokens=0, kicked_chat=0)
     _PACE[0] = DECODE_S_PER_TOK
     sim.run()
     reqs = holder["reqs"]
-    return summarize(reqs, p, _time.time() - t0)
+    out = summarize(reqs, p, _time.time() - t0)
+    out.update(rs._victim_stats)
+    return out
 
 
 def summarize(reqs, p, wall):
     rows = []
     for r in reqs:
-        ttft = r._prefill_completed_at - r.arrived_at
-        e2e = r._completed_at - r.arrived_at
-        dec = r.orig_d
-        tpot = (r._completed_at - r._prefill_completed_at) / max(dec - 1, 1)
-        rows.append((r.cls == "chat", ttft, e2e, tpot, r.slo, r.arrived_at, r._completed_at, r.num_restarts,
-                     r.prefill_s))
+        rej = hasattr(r, "_rejected_at")
+        if rej:   # turned away: never served, so it misses every target
+            ttft = e2e = tpot = np.inf
+            done_t = np.nan
+        else:
+            ttft = r._prefill_completed_at - r.arrived_at
+            e2e = r._completed_at - r.arrived_at
+            tpot = (r._completed_at - r._prefill_completed_at) / max(r.orig_d - 1, 1)
+            done_t = r._completed_at
+        rows.append((r.cls == "chat", ttft, e2e, tpot, r.slo, r.arrived_at, done_t, r.num_restarts,
+                     r.prefill_s, rej))
     a = np.array(rows, dtype=float)
     chat = a[:, 0] == 1
     bat = ~chat
     ttft, e2e, tpot, slo, arr, done = a[:, 1], a[:, 2], a[:, 3], a[:, 4], a[:, 5], a[:, 6]
+    rej = a[:, 9] == 1
+    served_chat = chat & ~rej
     chat_ok = (ttft <= slo) & chat
     chat_ok_tpot = chat_ok & (tpot <= 0.050)
     bat_ok = (e2e <= slo) & bat
     span = arr.max()
-    makespan = done.max()
+    makespan = np.nanmax(done)
     # steady-state window: drop first and last 20% of arrivals
     lo, hi = np.quantile(arr, [0.2, 0.8])
     mid = (arr >= lo) & (arr <= hi)
@@ -332,9 +388,14 @@ def summarize(reqs, p, wall):
         goodput_span=(chat_ok.sum() + bat_ok.sum()) / span,
         goodput_makespan=(chat_ok.sum() + bat_ok.sum()) / makespan,
         eff_qps=len(arr) / span,
-        p99_chat_ttft=np.quantile(ttft[chat], 0.99),
+        p99_chat_ttft=np.quantile(ttft[chat], 0.99),     # inf if over 1% of chats were turned away
         p50_chat_ttft=np.quantile(ttft[chat], 0.50),
+        p99_chat_ttft_served=np.quantile(ttft[served_chat], 0.99) if served_chat.any() else np.nan,
         max_batch_e2e=e2e[bat].max(),
+        chat_rejected=(rej & chat).sum() / chat.sum(),
+        batch_rejected=(rej & bat).sum() / bat.sum(),
+        chat_rejected_mid=(rej & chat & mid).sum() / (chat & mid).sum(),
+        batch_rejected_mid=(rej & bat & mid).sum() / (bat & mid).sum(),
         chat_ontime_mid=(chat_ok & mid).sum() / (chat & mid).sum(),
         batch_ontime_mid=(bat_ok & mid).sum() / (bat & mid).sum(),
         chat_ontime_first1k=(chat_ok[:1000]).sum() / chat[:1000].sum(),
