@@ -46,13 +46,14 @@ def _trace():
     return _TRACE
 
 
-def _build_config(num_blocks=None, out_dir="/tmp/vidur_out", sched="vllm"):
+def _build_config(num_blocks=None, out_dir="/tmp/vidur_out", sched="vllm", num_replicas=1, gsched="round_robin"):
     from vidur.config import SimulationConfig
     argv = [
         "x",
         "--replica_config_device", "a100",
         "--replica_config_model_name", "meta-llama/Meta-Llama-3-8B",
-        "--cluster_config_num_replicas", "1",
+        "--cluster_config_num_replicas", str(num_replicas),
+        "--global_scheduler_config_type", gsched,
         "--replica_scheduler_config_type", "vllm",
         "--request_generator_config_type", "synthetic",
         "--synthetic_request_generator_config_num_requests", "50",
@@ -205,7 +206,8 @@ def _hook_scheduler(cls):
             if getattr(self, "_slack_live_pace", False):
                 pace = _live_pace(self._preempted_requests, now)
                 if pace is not None:
-                    _PACE[0] = pace
+                    self._slack_pace[0] = pace
+            _PACE[0] = self._slack_pace[0]   # each GPU uses its own measured pace
             if len(self._request_queue) > 1:
                 self._request_queue.sort(key=lambda r: ((r.num_restarts == 0),) + kf(r, now))
         return orig(self)
@@ -262,7 +264,7 @@ def gen_workload(p, rng):
 def run_one(p):
     """p keys: strategy, qps, n, seed, sigma, mode(rank|point|upper), chat_frac,
     batch_ddl, arrivals, num_blocks, sched(vllm|sarathi), pace(fixed|live), chat_slo_s,
-    victim(latest|batch_first|cheapest)."""
+    victim(latest|batch_first|cheapest), route(None|shared|separate)."""
     t0 = _time.time()
     from vidur.config import SimulationConfig  # noqa
     from vidur.entities import Request, Batch
@@ -280,8 +282,12 @@ def run_one(p):
     seed = p.get("seed", 0)
     set_seeds(seed)
     rng = np.random.default_rng(seed)
+    # route: None = one GPU; "shared" = 2 GPUs, each request to the GPU with the shortest
+    # waiting line (Vidur's LOR splitter); "separate" = 2 GPUs, chat always on GPU 0, batch on GPU 1
+    route = p.get("route")
     cfg = _build_config(p.get("num_blocks"), out_dir=p.get("out_dir", "/tmp/vidur_out"),
-                        sched=p.get("sched", "vllm"))
+                        sched=p.get("sched", "vllm"), num_replicas=1 if route is None else 2,
+                        gsched="lor" if route == "shared" else "round_robin")
     t, P, D, is_chat, z = gen_workload(p, rng)
     sigma = p.get("sigma", 0.0)
     mode = p.get("mode", "point")
@@ -329,18 +335,31 @@ def run_one(p):
 
     Simulator._init_event_queue = init_q
     sim = Simulator(cfg)
-    rs = sim._scheduler._replica_schedulers[0]
-    rs._slack_key = key_fn(p["strategy"])
-    rs._slack_clock = [0.0]
-    rs._slack_live_pace = p.get("pace", "fixed") == "live"
-    rs._slack_reject = p["strategy"].endswith("_reject")
-    rs._victim_rule = p.get("victim", "latest")
-    rs._victim_stats = dict(kickouts=0, wasted_tokens=0, kicked_chat=0)
+    stats = dict(kickouts=0, wasted_tokens=0, kicked_chat=0)   # summed over GPUs
+    for rs in sim._scheduler._replica_schedulers.values():      # same policy on every GPU
+        rs._slack_key = key_fn(p["strategy"])
+        rs._slack_clock = [0.0]
+        rs._slack_live_pace = p.get("pace", "fixed") == "live"
+        rs._slack_pace = [DECODE_S_PER_TOK]
+        rs._slack_reject = p["strategy"].endswith("_reject")
+        rs._victim_rule = p.get("victim", "latest")
+        rs._victim_stats = stats
     _PACE[0] = DECODE_S_PER_TOK
+    if route == "separate":
+        gs = sim._scheduler
+
+        def split_by_class():
+            gs.sort_requests()
+            out = []
+            while gs._request_queue:
+                r = gs._request_queue.pop(0)
+                out.append((0 if r.cls == "chat" else 1, r))
+            return out
+        gs.schedule = split_by_class
     sim.run()
     reqs = holder["reqs"]
     out = summarize(reqs, p, _time.time() - t0)
-    out.update(rs._victim_stats)
+    out.update(stats)
     return out
 
 

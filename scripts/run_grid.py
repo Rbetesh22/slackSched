@@ -56,6 +56,17 @@ def grid(name):
                                                           [0.7, 0.85, 1.0, 1.2], [2048, 4096], range(1, 4)):
                 G.append(dict(base, strategy=s, victim=v, num_blocks=nb, qps=round(f * CAP[sch], 3), load=f,
                               sched=sch, seed=sd, variant="w2_memory"))
+    elif name == "cap2":   # capacity re-check with this workspace's retrained timing models
+        for sch, sd in itertools.product(["vllm", "sarathi"], range(1, 4)):
+            G.append(dict(strategy="fcfs", qps=14, n=5000, seed=sd, sched=sch, arrivals="poisson", variant="cap2"))
+    elif name == "w3_gpus":   # item 5: two GPUs, shared vs separate (chat GPU + batch GPU)
+        CAP1 = 7.11   # one GPU, newer design (from "cap"; re-checked by "cap2")
+        base = dict(n=16000, arrivals="poisson", pace="live", sched="sarathi")
+        for route, strats in [("shared", ["fcfs", "class", "edf_triage", "edf_reject"]),
+                              ("separate", ["fcfs", "edf_reject"])]:
+            for s, f, cf, sd in itertools.product(strats, [0.7, 0.85, 1.0, 1.2], [0.5, 0.8, 0.2], range(1, 4)):
+                G.append(dict(base, route=route, strategy=s, qps=round(f * 2 * CAP1, 3), load=f, chat_frac=cf,
+                              seed=sd, variant="w3_gpus"))
     return G
 
 
