@@ -252,6 +252,17 @@ def gen_workload(p, rng):
         cv = float(arr.split("cv")[1])
         k = 1 / cv ** 2
         gaps = rng.gamma(k, (1 / qps) / k, n)
+    elif arr.startswith("trace"):
+        # real arrival times: "trace_conv" or "trace_code" (Splitwise traces shipped with Vidur).
+        # Draw the Poisson gaps anyway (and discard them) so sizes, chat/batch labels and noise
+        # stay identical to the "poisson" run with the same seed; only the timing changes.
+        rng.exponential(1 / qps, n)
+        name = {"trace_conv": "splitwise_conv", "trace_code": "splitwise_code"}[arr]
+        a = pd.read_csv(os.path.join(VIDUR_DIR, f"data/processed_traces/{name}.csv")).arrived_at.values
+        g = np.diff(a)
+        start = np.random.default_rng(1000 + p.get("seed", 0)).integers(0, len(g))
+        gaps = np.concatenate([[0.0], np.take(g, np.arange(start, start + n - 1), mode="wrap")])
+        gaps *= (n - 1) / qps / gaps.sum()   # stretch so the average rate is exactly qps
     else:
         raise ValueError(arr)
     t = np.cumsum(gaps)

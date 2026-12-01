@@ -59,6 +59,13 @@ def grid(name):
     elif name == "cap2":   # capacity re-check with this workspace's retrained timing models
         for sch, sd in itertools.product(["vllm", "sarathi"], range(1, 4)):
             G.append(dict(strategy="fcfs", qps=14, n=5000, seed=sd, sched=sch, arrivals="poisson", variant="cap2"))
+    elif name == "w4_arrivals":
+        CAP = 7.11
+        base = dict(n=8000, pace="live", sched="sarathi")
+        for arr, s, f, sd in itertools.product(["poisson", "trace_conv", "trace_code"],
+                                               ["fcfs", "class", "edf_triage", "edf_reject", "class_reject"],
+                                               [0.7, 0.85, 1.0, 1.2], range(1, 4)):
+            G.append(dict(base, arrivals=arr, strategy=s, qps=round(f * CAP, 3), load=f, seed=sd, variant="w4_arrivals"))
     elif name == "w3_gpus":   # item 5: two GPUs, shared vs separate (chat GPU + batch GPU)
         CAP1 = 7.11   # one GPU, newer design (from "cap"; re-checked by "cap2")
         base = dict(n=16000, arrivals="poisson", pace="live", sched="sarathi")
