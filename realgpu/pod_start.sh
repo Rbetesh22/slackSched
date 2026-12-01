@@ -2,11 +2,11 @@
 # Everything a rented GPU machine needs to do, start to finish, with nobody logged in.
 #
 # Set as the pod's start command (Runpod "Container Start Command"):
-#   bash -c 'git clone https://x-access-token:${GITHUB_TOKEN}@github.com/Rbetesh22/slackSched.git /workspace/slackSched && bash /workspace/slackSched/realgpu/pod_start.sh'
+#   bash -c 'git clone https://github.com/Rbetesh22/slackSched.git /workspace/slackSched && bash /workspace/slackSched/realgpu/pod_start.sh'
 #
 # Secrets / environment variables set on the pod (never in the repo or the chat):
-#   GITHUB_TOKEN  fine-grained token with "Contents: read and write" on Rbetesh22/slackSched only
-#   HF_TOKEN      Hugging Face read token with the Llama-3-8B license accepted (not needed for DRYRUN=1)
+#   GITHUB_TOKEN  optional; fine-grained token with "Contents: read and write" on Rbetesh22/slackSched only
+#   HF_TOKEN      optional; without it the public copy NousResearch/Meta-Llama-3-8B is used
 # Optional:
 #   DRYRUN=1      small free model, 300 requests per run, 2 policies x 2 loads x 1 seed (~15 min, checks the setup)
 #   EXTRA=1       also the real-arrival-time runs
@@ -24,6 +24,8 @@ if [ "${DRYRUN:-0}" = 1 ]; then
 else
   BRANCH=realgpu-results
   export MODEL=${MODEL:-meta-llama/Meta-Llama-3-8B}
+  # no Hugging Face token: use the public copy of the same Llama-3-8B weights
+  [ -n "${HF_TOKEN:-}" ] || export WEIGHTS=${WEIGHTS:-NousResearch/Meta-Llama-3-8B}
 fi
 mkdir -p results logs
 
@@ -34,7 +36,8 @@ if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then   # 
   git fetch -q origin "$BRANCH" && git checkout -q "origin/$BRANCH" -- results 2>/dev/null || true
 fi
 
-push() {  # $1 = message
+push() {  # $1 = message (skipped without GITHUB_TOKEN; results stay on the machine)
+  [ -n "${GITHUB_TOKEN:-}" ] || return 0
   tail -n 200 logs/vllm.log > results/vllm_log_tail.txt 2>/dev/null || true
   cp logs/run.log results/run_log.txt 2>/dev/null || true
   git add -f results >/dev/null 2>&1
