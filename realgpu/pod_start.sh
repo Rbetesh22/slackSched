@@ -28,6 +28,8 @@ else
   [ -n "${HF_TOKEN:-}" ] || export WEIGHTS=${WEIGHTS:-NousResearch/Meta-Llama-3-8B}
 fi
 mkdir -p results logs
+# Runpod images point these caches at /workspace, which may be a small volume: keep big downloads on the container disk
+export HF_HOME=${POD_CACHE:-/root/.cache}/huggingface PIP_CACHE_DIR=${POD_CACHE:-/root/.cache}/pip UV_CACHE_DIR=${POD_CACHE:-/root/.cache}/uv
 
 git config user.name "SlackSched GPU runner"
 git config user.email "sc5811@columbia.edu"
