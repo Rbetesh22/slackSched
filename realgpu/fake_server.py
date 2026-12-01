@@ -69,6 +69,10 @@ async def completions(request):
     return resp
 
 
+async def models(request):
+    return web.json_response({"data": [{"id": "fake"}]})
+
+
 async def start(app):
     app["task"] = asyncio.create_task(app["eng"].loop())
 
@@ -81,5 +85,6 @@ if __name__ == "__main__":
     app = web.Application(client_max_size=64 * 2**20)
     app["eng"] = Engine(a.speed)
     app.router.add_post("/v1/completions", completions)
+    app.router.add_get("/v1/models", models)
     app.on_startup.append(start)
     web.run_app(app, port=a.port, print=None)
