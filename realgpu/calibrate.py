@@ -31,7 +31,7 @@ def one(url, model, P, D):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--url", default="http://localhost:8000")
+    ap.add_argument("--url", default="http://127.0.0.1:8000")
     ap.add_argument("--model", default="meta-llama/Meta-Llama-3-8B")
     ap.add_argument("--reps", type=int, default=3)
     a = ap.parse_args()

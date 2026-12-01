@@ -66,11 +66,11 @@ python3 -c "import vllm; print('vllm', vllm.__version__)" >> results/env.txt 2>&
 ${SERVE_CMD:-bash serve.sh} > logs/vllm.log 2>&1 &
 SERVER=$!
 for i in $(seq 1 120); do   # up to 20 min for the model download and start-up
-  curl -sf http://localhost:8000/v1/models >/dev/null && break
+  curl -sf http://127.0.0.1:8000/v1/models >/dev/null && break
   kill -0 $SERVER 2>/dev/null || { echo "vLLM server exited during start-up (see vllm_log_tail.txt)" > results/STATUS; finish FAILED; }
   sleep 10
 done
-curl -sf http://localhost:8000/v1/models >/dev/null || { echo "vLLM server did not start in 20 min" > results/STATUS; finish FAILED; }
+curl -sf http://127.0.0.1:8000/v1/models >/dev/null || { echo "vLLM server did not start in 20 min" > results/STATUS; finish FAILED; }
 
 echo "running" > results/STATUS; push "real-GPU runs: server up"
 ( while true; do sleep "$PUSH_EVERY"; push "real-GPU runs: progress $(ls results/runs/*.jsonl 2>/dev/null | wc -l) runs"; done ) &

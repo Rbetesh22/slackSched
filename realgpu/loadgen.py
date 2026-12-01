@@ -140,7 +140,7 @@ async def main(a):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--url", default="http://localhost:8000")
+    ap.add_argument("--url", default="http://127.0.0.1:8000")
     ap.add_argument("--model", default="meta-llama/Meta-Llama-3-8B")
     ap.add_argument("--policy", required=True, choices=["fcfs", "class", "edf", "edf_reject"])
     ap.add_argument("--load", type=float, required=True, help="share of capacity, e.g. 0.85")

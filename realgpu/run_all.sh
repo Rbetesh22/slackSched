@@ -5,7 +5,8 @@
 # Overrides (for a dry run): MODEL, N, SEEDS, LOADS, POLICIES, URL
 set -euo pipefail
 cd "$(dirname "$0")"
-URL=${URL:-http://localhost:8000}
+URL=${URL:-http://127.0.0.1:8000}
+ulimit -n 65535 2>/dev/null || ulimit -n "$(ulimit -Hn)"   # one open connection per waiting request; default 1024 is too few
 MODEL=${MODEL:-meta-llama/Meta-Llama-3-8B}
 N=${N:-2500}
 SEEDS=${SEEDS:-"1 2 3"}
