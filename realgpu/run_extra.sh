@@ -15,6 +15,8 @@ run() {  # policy load seed n suffix
   python3 loadgen.py --url "$URL" --model "$MODEL" --policy "$1" --load "$2" --cap "$CAP" --seed "$3" \
     --n "$4" --workload_suffix "$5" --batch_cap "${BATCH_CAP:-32}" --out "$out.tmp" && mv "$out.tmp" "$out"
 }
+# 0. control: repeat one earlier run on this machine to check it matches the first A100
+run edf_reject 1.2 1 1500 ""
 # 1. batch cap vs plain turn-away (plain turn-away runs already exist in results/runs)
 for seed in 1 2 3; do for load in 1.0 1.2; do run edf_reject_cap $load $seed 1500 ""; done; done
 # 2. long overload runs: 4,000 requests at 120% load
