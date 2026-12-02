@@ -14,5 +14,5 @@ for arr in ["poisson", "trace_conv"]:
     for seed in range(1, 6):
         p = dict(n=N, qps=1.0, seed=seed, arrivals=arr, chat_frac=0.5)
         t, P, D, is_chat, _ = slacksim.gen_workload(p, np.random.default_rng(seed))
-        np.savez(os.path.join(out, f"{arr}_s{seed}.npz"), t=t, P=P, D=D, is_chat=is_chat)
+        np.savez(os.path.join(out, f"{arr}_s{seed}{os.environ.get('SUFFIX', '')}.npz"), t=t, P=P, D=D, is_chat=is_chat)
         print(arr, seed, "chat share %.2f" % is_chat.mean(), "mean prompt %.0f answer %.0f" % (P.mean(), D.mean()))

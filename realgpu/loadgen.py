@@ -7,6 +7,7 @@ Policies (the vLLM server runs with --scheduling-policy priority; lower priority
   fcfs        every request priority 0 -> first come, first served
   class       chat 0, batch 1           -> vLLM's own priority mode, same as "class" in the simulator
   edf         priority = deadline in ms -> earliest deadline first
+  edf_reject_cap  edf_reject + at most --batch_cap batch requests in flight; the rest wait here, earliest deadline first
   edf_reject  edf + this program cancels a request that has not shown its first word yet and can no
               longer make its deadline (slack < 0), like "edf_reject" in the simulator
 
@@ -83,17 +84,19 @@ async def reject_watcher(reqs, t0, pace_default, stop):
         running = [r for r in reqs if r.t_first is not None and r.t_done is None and r.ntok >= 8]
         pace = statistics.median((now - r.t_first) / r.ntok for r in running) if running else pace_default
         for r in reqs:
-            if r.task is None or r.t_first is not None or r.task.done() or r.rejected:
+            held = r.task is None and r.t_plan <= now      # arrived, kept back by the batch cap
+            if r.t_first is not None or r.rejected or (r.task is None and not held) or (r.task is not None and r.task.done()):
                 continue
             left = r.prefill_est + (0 if r.cls == "chat" else r.D * pace)
             if r.ddl - now - left < 0:
                 r.rejected = True
-                r.task.cancel()
+                if r.task is not None:
+                    r.task.cancel()
         await asyncio.sleep(0.05)
 
 
 async def main(a):
-    w = np.load(os.path.join(HERE, "workloads", f"{a.arrivals}_s{a.seed}.npz"))
+    w = np.load(os.path.join(HERE, "workloads", f"{a.arrivals}_s{a.seed}{a.workload_suffix}.npz"))
     prefill, pace0 = load_calib(a.calib)
     qps = a.load * a.cap
     n = min(a.n, len(w["t"]))
@@ -113,15 +116,41 @@ async def main(a):
     async with aiohttp.ClientSession(connector=conn, timeout=timeout) as session:
         t0 = time.perf_counter()
         stop = asyncio.Event()
-        watcher = asyncio.create_task(reject_watcher(reqs, t0, pace0, stop)) if a.policy == "edf_reject" else None
+        watcher = asyncio.create_task(reject_watcher(reqs, t0, pace0, stop)) if a.policy.startswith("edf_reject") else None
+        cap = a.batch_cap if a.policy == "edf_reject_cap" else 0
+        held = []        # batch requests kept back by the cap, sent earliest deadline first
+        arrivals_done = asyncio.Event()
+
+        def inflight_batch():
+            return sum(1 for r in reqs if r.cls == "batch" and r.task is not None and not r.task.done())
+
+        async def dispatcher():
+            while not (arrivals_done.is_set() and not held):
+                held.sort(key=lambda r: r.ddl)
+                while held and inflight_batch() < cap:
+                    r = held.pop(0)
+                    if not r.rejected:
+                        r.task = asyncio.create_task(send(session, url, a.model, r, t0, a))
+                held[:] = [r for r in held if not r.rejected]
+                await asyncio.sleep(0.02)
+
+        disp = asyncio.create_task(dispatcher()) if cap else None
         for r in reqs:
             d = r.t_plan - (time.perf_counter() - t0)
             if d > 0:
                 await asyncio.sleep(d)
-            r.task = asyncio.create_task(send(session, url, a.model, r, t0, a))
+            if r.rejected:
+                continue
+            if cap and r.cls == "batch":
+                held.append(r)
+            else:
+                r.task = asyncio.create_task(send(session, url, a.model, r, t0, a))
             if a.progress and r.i % 250 == 0:
                 print(f"sent {r.i}/{n} at {time.perf_counter() - t0:.0f}s", file=sys.stderr)
-        await asyncio.gather(*(r.task for r in reqs), return_exceptions=True)
+        arrivals_done.set()
+        if disp:
+            await disp
+        await asyncio.gather(*(r.task for r in reqs if r.task is not None), return_exceptions=True)
         stop.set()
         if watcher:
             await watcher
@@ -129,7 +158,7 @@ async def main(a):
 
     with open(a.out, "w") as f:
         f.write(json.dumps({"header": True, "policy": a.policy, "load": a.load, "cap": a.cap, "qps": qps,
-                            "seed": a.seed, "arrivals": a.arrivals, "n": n, "model": a.model, "wall_s": wall,
+                            "seed": a.seed, "arrivals": a.arrivals, "batch_cap": a.batch_cap if a.policy == "edf_reject_cap" else None, "n": n, "model": a.model, "wall_s": wall,
                             "chat_slo": CHAT_SLO, "slo_mult": SLO_MULT, "batch_ddl": BATCH_DDL}) + "\n")
         for r in reqs:
             f.write(json.dumps({k: getattr(r, k) for k in Req.__slots__ if k != "task"}) + "\n")
@@ -142,7 +171,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://127.0.0.1:8000")
     ap.add_argument("--model", default="meta-llama/Meta-Llama-3-8B")
-    ap.add_argument("--policy", required=True, choices=["fcfs", "class", "edf", "edf_reject"])
+    ap.add_argument("--policy", required=True, choices=["fcfs", "class", "edf", "edf_reject", "edf_reject_cap"])
+    ap.add_argument("--workload_suffix", default="", help="e.g. _n4000 for the long-run workload files")
+    ap.add_argument("--batch_cap", type=int, default=32, help="edf_reject_cap: most batch requests in flight at once")
     ap.add_argument("--load", type=float, required=True, help="share of capacity, e.g. 0.85")
     ap.add_argument("--cap", type=float, required=True, help="measured capacity in requests/s (capacity.py)")
     ap.add_argument("--seed", type=int, default=1)
