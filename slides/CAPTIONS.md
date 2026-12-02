@@ -5,8 +5,8 @@ All simulator charts: Vidur, simulated A100 + Llama-3-8B, real word pace, random
 Load = share of what the GPU can finish per second. Same colour for a policy in every chart; purple = our design (EDF + turn away).
 
 1. **fig1_newer_design.png** - Only the newer vLLM design lets the order of the line matter. "Fully on time" = first word by
-   its deadline AND words at 50 ms or faster. Old design: every policy the same. Newer: deadline order keeps 9 in 10 chats
-   fully on time to ~80% load, FCFS only to ~70%.
+   its deadline AND words at 50 ms or faster. Old design: every policy the same. Newer: EDF + triage and class priority keep 9 in 10
+   chats fully on time to ~80% load (EDF slightly ahead), FCFS only to ~70%.
 2. **fig2_turn_away.png** - Turning away hopeless requests keeps the same share of chats on time as triage (move to back),
    but ends the 5-13 minute waits for the slowest chats (1-2 s instead).
 3. **fig3_targets.png** - At 120% load: deadline order wins for every chat target (left) and batch deadline (right).
