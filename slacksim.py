@@ -127,7 +127,7 @@ def key_fn(strategy):
         return lambda r, now: (r.pred, r.arrived_at)
     if strategy == "edf":
         return lambda r, now: (r.ddl,)
-    if strategy in ("edf_triage", "edf_reject"):   # *_reject: same order, but hopeless requests are removed
+    if strategy in ("edf_triage", "edf_reject", "edf_reject_cap"):   # *_reject: same order, but hopeless requests are removed
         return lambda r, now: (_slack(r, now) < 0, r.ddl)
     if strategy == "class_reject":   # vLLM priority mode (chat first) + turn away hopeless requests
         return lambda r, now: (_slack(r, now) < 0, r.cls != "chat", r.arrived_at)
@@ -210,6 +210,25 @@ def _hook_scheduler(cls):
             _PACE[0] = self._slack_pace[0]   # each GPU uses its own measured pace
             if len(self._request_queue) > 1:
                 self._request_queue.sort(key=lambda r: ((r.num_restarts == 0),) + kf(r, now))
+            cap = getattr(self, "_batch_cap", 0)
+            if cap:
+                # batch cap: at most `cap` batch requests running; new batch requests beyond that wait
+                # (hidden from the scheduler for this step, put back right after, still in deadline order)
+                room = cap - sum(1 for r in self._preempted_requests if r.cls == "batch")
+                keep, held = [], []
+                for r in self._request_queue:
+                    if r.cls == "batch" and r.num_restarts == 0:
+                        if room > 0:
+                            room -= 1
+                            keep.append(r)
+                        else:
+                            held.append(r)
+                    else:
+                        keep.append(r)
+                self._request_queue = keep
+                out = orig(self)
+                self._request_queue = self._request_queue + held
+                return out
         return orig(self)
 
     cls._get_next_batch = patched
@@ -352,7 +371,8 @@ def run_one(p):
         rs._slack_clock = [0.0]
         rs._slack_live_pace = p.get("pace", "fixed") == "live"
         rs._slack_pace = [DECODE_S_PER_TOK]
-        rs._slack_reject = p["strategy"].endswith("_reject")
+        rs._slack_reject = "_reject" in p["strategy"]
+        rs._batch_cap = p.get("batch_cap", 32) if p["strategy"].endswith("_cap") else 0
         rs._victim_rule = p.get("victim", "latest")
         rs._victim_stats = stats
     _PACE[0] = DECODE_S_PER_TOK
