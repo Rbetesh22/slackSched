@@ -19,5 +19,5 @@ run() {  # policy load seed
 # control: plain EDF done by our scheduler, to compare with vLLM's own priority-mode EDF from the first runs
 run slack_edf 1.2 1
 # SlackSched (tiers), SlackSched (least slack), EDF + triage; seed by seed so partial results are usable
-for seed in 1 2 3; do for load in 1.0 1.2; do for pol in tiers llf edf_triage; do run $pol $load $seed; done; done; done
+for seed in ${SEEDS:-1 2}; do for load in 1.0 1.2; do for pol in tiers llf edf_triage; do run $pol $load $seed; done; done; done
 python3 score.py results/slack/*.jsonl
