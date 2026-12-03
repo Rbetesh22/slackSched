@@ -19,3 +19,7 @@ Load = share of what the GPU can finish per second. Same colour for a policy in 
 7. **fig7_real_gpu.png** - Real A100 (vLLM 0.34, 1,500 requests per run) vs simulator: same order of policies (left).
    Right: at 120% load, capping running batch jobs at 32 raises chats on time on the real GPU (62% -> 73%); in the simulator
    it barely moves the first word (its gain there is word speed, not shown).
+8. **fig8_slacksched_real.png** - Our core idea on real hardware: SlackSched (tiers and least slack), sorted inside vLLM by
+   our scheduler class, beats FCFS, vLLM's priority mode and EDF (56% vs 47% of chats on time at 120% load), but EDF + turn
+   away (62%) and the batch cap (73%) beat it. Real A100, vLLM 0.34, Llama-3-8B, 1,500 requests per run, 3 runs per bar
+   (dots), all re-scored from the raw files in `realgpu/results/raw/`.

@@ -7,6 +7,8 @@ Measured capacity: **5.05 requests/s** (5.02, 5.07), vs **7.11** in the simulato
 Idle prompt-reading time 0.03 s (32 tokens) to 0.37 s (4,000 tokens); one word every 11 ms when alone.
 Total GPU spend for the whole check (dry run + A100): about $12.40.
 
+Later real-GPU runs: `EXTRA_SUMMARY.md` (batch cap, long runs) and `SLACK_SUMMARY.md` (SlackSched itself, sorted inside vLLM).
+
 Files: `real_summary.csv` (one line per run), `real_vs_sim.csv` (averages next to the simulator).
 Raw per-request files (25 MB) stay on the stopped Runpod machine.
 
