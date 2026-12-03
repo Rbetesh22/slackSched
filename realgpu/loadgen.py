@@ -26,7 +26,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CHAT_SLO = 0.5
 BATCH_DDL = 120.0
 SLO_MULT = 5.0
-VOCAB_LO, VOCAB_HI = 1000, 100000   # plain token ids, well inside Llama-3's vocabulary
+VOCAB_LO, VOCAB_HI = 1000, 100000
+# policies applied inside vLLM by slack_scheduler.py (server started with --scheduler-cls slack_scheduler.SlackScheduler)
+INSERVER = {"slack_edf": "edf", "edf_triage": "edf_triage", "llf": "llf", "tiers": "tiers"}   # plain token ids, well inside Llama-3's vocabulary
 
 
 def load_calib(path):
@@ -50,7 +52,11 @@ async def send(session, url, model, r, t0, args):
     rng = random.Random(r.i * 7919 + args.seed)
     prompt = [rng.randrange(VOCAB_LO, VOCAB_HI) for _ in range(int(r.P))]
     body = {"model": model, "prompt": prompt, "max_tokens": int(r.D), "min_tokens": int(r.D),
-            "ignore_eos": True, "temperature": 0.0, "stream": True, "priority": int(r.prio)}
+            "ignore_eos": True, "temperature": 0.0, "stream": True}
+    if args.policy in INSERVER:
+        body["vllm_xargs"] = {"budget_ms": int(round((r.ddl - r.t_plan) * 1000)), "cls": r.cls}
+    else:
+        body["priority"] = int(r.prio)
     r.t_sent = time.perf_counter() - t0
     try:
         async with session.post(url, json=body) as resp:
@@ -110,6 +116,12 @@ async def main(a):
         reqs.append(Req(i=i, cls=cls, P=int(w["P"][i]), D=int(w["D"][i]), t_plan=t_plan, ddl=ddl,
                         prio=prio, prefill_est=pe))
 
+    try:   # tell slack_scheduler.py (if the server uses it) which order to apply; "none" leaves vLLM's own order
+        with open(a.policy_file, "w") as f:
+            f.write(INSERVER.get(a.policy, "none"))
+        time.sleep(1.0)
+    except OSError:
+        pass
     url = a.url.rstrip("/") + "/v1/completions"
     conn = aiohttp.TCPConnector(limit=0)
     timeout = aiohttp.ClientTimeout(total=None, sock_read=None)
@@ -171,7 +183,8 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://127.0.0.1:8000")
     ap.add_argument("--model", default="meta-llama/Meta-Llama-3-8B")
-    ap.add_argument("--policy", required=True, choices=["fcfs", "class", "edf", "edf_reject", "edf_reject_cap"])
+    ap.add_argument("--policy", required=True, choices=["fcfs", "class", "edf", "edf_reject", "edf_reject_cap", "slack_edf", "edf_triage", "llf", "tiers"])
+    ap.add_argument("--policy_file", default="/tmp/slack_policy", help="read by slack_scheduler.py inside vLLM")
     ap.add_argument("--workload_suffix", default="", help="e.g. _n4000 for the long-run workload files")
     ap.add_argument("--batch_cap", type=int, default=32, help="edf_reject_cap: most batch requests in flight at once")
     ap.add_argument("--load", type=float, required=True, help="share of capacity, e.g. 0.85")

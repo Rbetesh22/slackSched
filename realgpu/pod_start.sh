@@ -79,6 +79,6 @@ PUSHER=$!
 bash ${RUN_SCRIPT:-run_all.sh} > logs/run.log 2>&1
 RC=$?
 kill $PUSHER 2>/dev/null
-python3 score.py results/runs/*.jsonl results/extra/*.jsonl > results/score.txt 2>&1 || true
+python3 score.py results/runs/*.jsonl results/extra/*.jsonl results/slack/*.jsonl > results/score.txt 2>&1 || true
 if [ $RC -eq 0 ]; then echo "finished" > results/STATUS; finish DONE
 else echo "run_all.sh failed with code $RC (see run_log.txt)" > results/STATUS; finish FAILED; fi
