@@ -1,0 +1,7 @@
+metric,s1,s2,s3,mean,95% CI
+chat_ontime_mid,5.7,3.2,11.0,6.6,-3.3 to +16.6
+batch_ontime_mid,0.0,0.0,0.2,0.1,-0.2 to +0.4
+chat_ontime_first3rd,2.4,4.7,2.5,3.2,+0.0 to +6.3
+chat_ontime_last3rd,8.0,4.9,5.6,6.2,+2.2 to +10.2
+batch_ontime_first3rd,0.0,0.0,0.0,0.0,+0.0 to +0.0
+batch_ontime_last3rd,0.0,0.0,0.0,0.0,+0.0 to +0.0

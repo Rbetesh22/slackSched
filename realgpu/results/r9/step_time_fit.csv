@@ -1,0 +1,6 @@
+ms_const,ms_per_prompt_tok,ms_per_decode_req,ms_per_1k_decode_ctx,ms_per_1k_prompt_ctx,r2,run
+9.48056,0.07009,0.16544,0.21064,0.94327,0.765,poisson_class_L1.2_s1_n1500
+9.03248,0.06836,0.21272,0.14676,1.31995,0.877,poisson_edf_reject_L1.2_s1_n1500
+8.36813,0.08382,0.1063,0.20441,0.66813,0.77,poisson_edf_triage_L1.2_s1_n1500
+8.00574,0.08596,0.22204,0.11304,0.5998,0.639,poisson_edf_triage_L1.2_s1_n4000
+7.42278,0.0737,0.11459,0.26477,0.73812,0.661,poisson_slack_edf_L1.2_s1_n4000

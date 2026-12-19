@@ -1,0 +1,59 @@
+== all r10 runs (one machine) ==
+ source         policy  load  seed  chat_ontime_mid  batch_ontime_mid  chat_rejected_mid  median_tpot_ms  recv_share  errors
+matched     edf_reject 1.116     1         0.671806          1.000000           0.328194       58.761902    1.000000       0
+matched     edf_reject 1.131     2         0.761905          1.000000           0.238095       50.519498    1.000000       0
+matched     edf_reject 1.090     3         0.710817          1.000000           0.286976       58.196034    1.000000       0
+matched     edf_reject 1.176     4         0.710084          1.000000           0.289916       60.072776    1.000000       0
+matched     edf_reject 1.125     5         0.723992          1.000000           0.273885       53.033443    1.000000       0
+matched edf_reject_cap 1.200     1         0.722467          1.000000           0.277533       52.661527    0.929670       0
+matched edf_reject_cap 1.200     2         0.773243          1.000000           0.226757       48.650630    0.942856       0
+matched edf_reject_cap 1.200     3         0.721854          1.000000           0.278146       51.669618    0.908569       0
+matched edf_reject_cap 1.200     4         0.758403          1.000000           0.241597       50.491213    0.980119       0
+matched edf_reject_cap 1.200     5         0.721868          1.000000           0.278132       47.621369    0.937827       0
+  pairs       edf_late 1.200     1         0.572687          1.000000           0.000000       73.132661    1.000000       0
+  pairs       edf_late 1.200     2         0.553288          1.000000           0.000000       72.455792    1.000000       0
+  pairs       edf_late 1.200     3         0.582781          0.997763           0.000000       72.181448    1.000000       0
+  pairs       edf_late 1.200     4         0.542017          1.000000           0.000000       73.725220    1.000000       0
+  pairs       edf_late 1.200     5         0.556263          1.000000           0.000000       73.133432    1.000000       0
+  pairs     edf_triage 1.200     1         0.592511          1.000000           0.000000       72.331650    1.000000       0
+  pairs     edf_triage 1.200     2         0.582766          1.000000           0.000000       72.102057    1.000000       0
+  pairs     edf_triage 1.200     3         0.589404          1.000000           0.000000       72.127423    1.000000       0
+  pairs     edf_triage 1.200     4         0.602941          1.000000           0.000000       73.452984    1.000000       0
+  pairs     edf_triage 1.200     5         0.609342          1.000000           0.000000       73.024909    1.000000       0
+pred150     edf_reject 1.500     1         0.614537          1.000000           0.383260       64.917699    1.000000       0
+pred150     edf_triage 1.500     1         0.513216          0.921525           0.000000       71.397553    1.000000       0
+
+== 1. same machine, 120%, seeds 1-5: EDF-Triage vs EDF-Late ==
+  EDF-Triage minus EDF-Late, points:
+                metric   s1  s2   s3  s4   s5  mean       95% CI
+       chat_ontime_mid  2.0 2.9  0.7 6.1  5.3   3.4 +0.6 to +6.2
+      batch_ontime_mid  0.0 0.0  0.2 0.0  0.0   0.0 -0.1 to +0.2
+     chat_rejected_mid  0.0 0.0  0.0 0.0  0.0   0.0 +0.0 to +0.0
+  chat_ontime_first3rd -0.4 0.0  5.7 4.5 -1.9   1.6 -2.6 to +5.7
+   chat_ontime_last3rd  2.9 2.9 -5.6 0.4  8.4   1.8 -4.5 to +8.1
+
+== 2. same machine, seeds 1-5: EDF-Reject+Cap 120% vs EDF-Reject without cap at matched load ==
+      cap_recv_share  matched_load  cap_recv_tok_s  matched_recv_tok_s  tok_ratio
+seed                                                                             
+1             0.9297         1.116       7995.2108           7998.0524     1.0004
+2             0.9429         1.131       7906.7106           7903.7246     0.9996
+3             0.9086         1.090       8081.0044           8078.9120     0.9997
+4             0.9801         1.176       7712.2745           7711.3356     0.9999
+5             0.9378         1.125       8109.1618           8106.3345     0.9997
+  Cap 120% minus EDF-Reject matched load, points:
+                metric   s1   s2   s3   s4   s5  mean       95% CI
+       chat_ontime_mid  5.1  1.1  1.1  4.8 -0.2   2.4 -0.6 to +5.4
+      batch_ontime_mid  0.0  0.0  0.0  0.0  0.0   0.0 +0.0 to +0.0
+     chat_rejected_mid -5.1 -1.1 -0.9 -4.8  0.4  -2.3 -5.4 to +0.8
+  chat_ontime_first3rd -4.8 -4.7  0.4 -1.5  1.9  -1.7 -5.5 to +2.0
+
+== 3. out of sample: 150% seed 1, timestamped predictions vs A100 ==
+  predictions written 2026-12-17T05:55:23+00:00 (file pred150_20261217T055016Z.json); r10 pod created 2026-12-17T06:08:19Z
+    policy           source  chat_ontime_mid  batch_ontime_mid  chat_rejected_mid  chat_first3rd  chat_last3rd  tpot_ms  chat_gap_pts
+edf_triage sim fitted steps            0.711             0.924              0.000          0.810         0.710   70.649          19.8
+edf_triage      sim +1 step            0.593             0.924              0.000          0.690         0.634   70.649           7.9
+edf_triage       A100 (r10)            0.513             0.922              0.000          0.649         0.504   71.398           0.0
+edf_reject sim fitted steps            0.711             0.924              0.130          0.810         0.710   70.745           9.7
+edf_reject      sim +1 step            0.593             0.924              0.130          0.690         0.634   70.745          -2.2
+edf_reject       A100 (r10)            0.615             1.000              0.383          0.661         0.643   64.918           0.0
+  chat_gap_pts: simulator minus A100, chats on time (middle 60%)
